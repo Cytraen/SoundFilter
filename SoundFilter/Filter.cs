@@ -4,8 +4,11 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Dalamud.Hooking;
+using Dalamud.Utility;
+using FFXIVClientStructs.FFXIV.Client.Sound;
 using FFXIVClientStructs.FFXIV.Client.System.Resource;
 using FFXIVClientStructs.FFXIV.Client.System.Resource.Handle;
+using InteropGenerator.Runtime;
 using SoundFilter.GameTypes;
 
 namespace SoundFilter;
@@ -68,6 +71,10 @@ internal unsafe class Filter : IDisposable
     private Hook<GetResourceAsyncPrototype>? GetResourceAsyncHook { get; set; }
 
     private Hook<LoadSoundFileDelegate>? LoadSoundFileHook { get; set; }
+
+    private Hook<SoundManager.Delegates.PlayBGMSound>? PlayBgmSoundHook { get; set; }
+
+    private Hook<SoundManager.Delegates.PlayGAYATitleSound>? PlayGayaTitleSoundHook { get; set; }
 
     #endregion
 
@@ -169,10 +176,42 @@ internal unsafe class Filter : IDisposable
             );
         }
 
+        if (
+            PlayBgmSoundHook == null
+            && Services.SigScanner.TryScanText(
+                SoundManager.Addresses.PlayBGMSound.String,
+                out var playBgmPtr
+            )
+        )
+        {
+            PlayBgmSoundHook =
+                Services.GameInteropProvider.HookFromAddress<SoundManager.Delegates.PlayBGMSound>(
+                    playBgmPtr,
+                    PlayBgmSoundDetour
+                );
+        }
+
+        if (
+            PlayGayaTitleSoundHook == null
+            && Services.SigScanner.TryScanText(
+                SoundManager.Addresses.PlayGAYATitleSound.String,
+                out var playGayaTitlePtr
+            )
+        )
+        {
+            PlayGayaTitleSoundHook =
+                Services.GameInteropProvider.HookFromAddress<SoundManager.Delegates.PlayGAYATitleSound>(
+                    playGayaTitlePtr,
+                    PlayGayaTitleSoundDetour
+                );
+        }
+
         PlaySpecificSoundHook?.Enable();
         LoadSoundFileHook?.Enable();
         GetResourceSyncHook?.Enable();
         GetResourceAsyncHook?.Enable();
+        PlayBgmSoundHook?.Enable();
+        PlayGayaTitleSoundHook?.Enable();
     }
 
     internal void Disable()
@@ -181,6 +220,8 @@ internal unsafe class Filter : IDisposable
         LoadSoundFileHook?.Disable();
         GetResourceSyncHook?.Disable();
         GetResourceAsyncHook?.Disable();
+        PlayBgmSoundHook?.Disable();
+        PlayGayaTitleSoundHook?.Disable();
     }
 
     public void Dispose()
@@ -189,6 +230,8 @@ internal unsafe class Filter : IDisposable
         LoadSoundFileHook?.Dispose();
         GetResourceSyncHook?.Dispose();
         GetResourceAsyncHook?.Dispose();
+        PlayBgmSoundHook?.Dispose();
+        PlayGayaTitleSoundHook?.Dispose();
 
         Marshal.FreeHGlobal(InfoPtr);
         Marshal.FreeHGlobal(NoSoundPtr);
@@ -366,6 +409,61 @@ internal unsafe class Filter : IDisposable
             Services.PluginLog.Error(ex, "Error in LoadSoundFileDetour");
         }
 
+        return ret;
+    }
+
+    private SoundData* PlayBgmSoundDetour(SoundManager* thisPtr, CStringPointer path)
+    {
+        var strPath = path.ExtractText().ToLowerInvariant();
+        var shouldFilter = Plugin
+            .Config.Globs.Where(entry => entry.Value)
+            .Any(entry => entry.Key.IsMatch(strPath));
+
+        if (Plugin.Config.LogEnabled && (!shouldFilter || Plugin.Config.LogFiltered))
+        {
+            Recent.Enqueue(strPath);
+            while (Recent.Count > Plugin.Config.LogEntries)
+            {
+                Recent.TryDequeue(out _);
+            }
+        }
+
+        if (shouldFilter)
+        {
+            return (SoundData*)0;
+        }
+
+        var ret = PlayBgmSoundHook!.Original(thisPtr, path);
+        return ret;
+    }
+
+    private SoundData* PlayGayaTitleSoundDetour(
+        SoundManager* thisPtr,
+        CStringPointer path,
+        float volume,
+        uint fadeInDuration
+    )
+    {
+        var strPath = path.ExtractText().ToLowerInvariant();
+        var shouldFilter = Plugin
+            .Config.Globs.Where(entry => entry.Value)
+            .Any(entry => entry.Key.IsMatch(strPath));
+
+        if (Plugin.Config.LogEnabled && (!shouldFilter || Plugin.Config.LogFiltered))
+        {
+            Recent.Enqueue(strPath);
+            while (Recent.Count > Plugin.Config.LogEntries)
+            {
+                Recent.TryDequeue(out _);
+            }
+        }
+
+        if (shouldFilter)
+        {
+            return (SoundData*)0;
+        }
+
+        var ret = PlayGayaTitleSoundHook!.Original(thisPtr, path, volume, fadeInDuration);
         return ret;
     }
 }
